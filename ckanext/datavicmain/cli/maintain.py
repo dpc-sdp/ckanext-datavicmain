@@ -1550,8 +1550,7 @@ def audit_filestore(purge_orphanage: bool = False):
     # Validate storage configuration before creating the report directory.
     storage_path = tk.config.get("ckan.storage_path")
     if not storage_path:
-        click.secho("ckan.storage_path is not configured.", fg="red")
-        return
+        raise click.ClickException("ckan.storage_path is not configured.")
 
     storage_path = os.path.realpath(storage_path)
     output_dir = os.path.join(storage_path, FILESTORE_AUDIT_OUTPUT_DIR)
@@ -1683,8 +1682,7 @@ def audit_filestore(purge_orphanage: bool = False):
         counted_files += row["file_count"]
         counted_size += row["size_bytes"]
     if counted_files != total_files or counted_size != total_size:
-        click.secho("Namespace totals do not match file inventory.", fg="red")
-        return
+        raise click.ClickException("Namespace totals do not match file inventory.")
 
     click.secho(f"Wrote filestore baseline to {output_dir}", fg="green")
     click.secho(
@@ -1720,7 +1718,8 @@ def _filestore_audit_move_orphans(
         )
         writer.writeheader()
         for item in files:
-            if item["exists_in_database"] or item["resource_in_trash"]:
+            # Nothing can mark an UNKNOWN file as referenced, so it is reported but never moved.
+            if item["namespace"] == "UNKNOWN" or item["exists_in_database"] or item["resource_in_trash"]:
                 continue
             source = item["path"]
             relative_path = os.path.relpath(source, storage_path)
@@ -1804,11 +1803,26 @@ def _filestore_audit_namespaces() -> dict[str, dict[str, Any]]:
             "collector": _filestore_audit_page_image_paths,
         },
         "vic_home": {
-            "path": "storage/vic_home",
+            "path": _filestore_audit_files_storage_directory(),
             "collector": _filestore_audit_files_file_paths,
         },
     }
     return namespaces
+
+
+def _filestore_audit_files_storage_directory() -> str:
+    """Return the default files storage directory, relative to ckan.storage_path."""
+    default = "storage/vic_home"
+    configured = tk.config.get("ckanext.files.storage.default.path")
+    if not configured:
+        return default
+    relative_path = os.path.relpath(
+        os.path.realpath(configured), os.path.realpath(tk.config["ckan.storage_path"])
+    )
+    # A storage outside the filestore would widen the scan to its parent directory.
+    if relative_path == os.curdir or relative_path.split(os.sep, 1)[0] == os.pardir:
+        return default
+    return relative_path
 
 
 def _filestore_audit_resource_paths(relative_directory: str) -> set[str]:
@@ -1849,25 +1863,21 @@ def _filestore_audit_upload_image_paths(column: Any, relative_directory: str) ->
 
 
 def _filestore_audit_page_image_paths(relative_directory: str) -> set[str]:
-    """Extract uploaded page image paths from stored page content."""
+    """Extract uploaded page image paths from page content and its stored revisions."""
     from ckanext.pages.db import Page
 
     paths: set[str] = set()
     pattern = re.compile(r"(?:storage/)?uploads/page_images/([^\"'<>\s)]+)")
-    page_content = (
-        model.Session.query(Page.content)
-        .filter(Page.content != "")
-        .all()
-    )
-    for content, in page_content:
-        if not content:
-            continue
-        for filename in pattern.findall(content):
-            _filestore_audit_add_referenced_path(
-                paths,
-                relative_directory,
-                filename,
-            )
+    for content, revisions in model.Session.query(Page.content, Page.revisions):
+        texts = [content or ""]
+        texts += [revision.get("content") or "" for revision in (revisions or {}).values()]
+        for text in texts:
+            for filename in pattern.findall(text):
+                _filestore_audit_add_referenced_path(
+                    paths,
+                    relative_directory,
+                    filename,
+                )
     return paths
 
 
