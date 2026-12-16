@@ -88,7 +88,8 @@ def is_dataset_harvested(package_id):
 def is_user_account_pending_review(user_id):
     # get_action('user_show') does not return the 'reset_key' so the only way to get this field is from the User model
     user = model.User.get(user_id)
-    return user and user.is_pending() and user.reset_key is None
+    # A self-registered account has no reset key (NULL or ''); an invited one has.
+    return user and user.is_pending() and not user.reset_key
 
 
 def set_private_activity(pkg_dict, context, activity_type):

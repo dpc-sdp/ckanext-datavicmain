@@ -193,7 +193,6 @@ class DataVicPerformResetView(user.PerformResetView):
                     {"id": user_dict["id"], "state": model.State.ACTIVE},
                 )
 
-            get_mailer().create_reset_key(context["user_obj"])
             signals.perform_password_reset.send(
                 username, user=context["user_obj"]
             )
